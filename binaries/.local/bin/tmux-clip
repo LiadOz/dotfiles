@@ -1,17 +1,26 @@
 #!/bin/sh
-# Copy stdin to the desktop clipboard with xclip, through the X display of
-# the tmux session (forwarded by SSH), so it works from panes whose own
-# DISPLAY is stale or unset. tmux runs it for its own copies (copy-command)
-# and when a program sets the clipboard with OSC 52 (the pane-set-clipboard
-# hook); cpy uses it too.
+# Copy stdin to the desktop clipboard. Two routes, tried in order:
+#   1. xclip on the X display of the tmux session (forwarded by SSH), so it
+#      works from panes whose own DISPLAY is stale or unset.
+#   2. When there is no usable X display (for example after connecting from a
+#      Mac without XQuartz), hand the text to tmux, which sends it to the
+#      attached terminals with OSC 52 (tmux load-buffer -w).
+# tmux runs it for its own copies (copy-command) and when a program sets the
+# clipboard with OSC 52 (the pane-set-clipboard hook); cpy uses it too.
+tmp=$(mktemp "${TMPDIR:-/tmp}/tmux-clip.XXXXXX") || exit 1
+trap 'rm -f "$tmp"' EXIT
+cat >"$tmp"
 display=$(tmux show-environment DISPLAY 2>/dev/null | sed -n 's/^DISPLAY=//p')
 [ -n "$display" ] ||
   display=$(tmux show-environment -g DISPLAY 2>/dev/null | sed -n 's/^DISPLAY=//p')
 DISPLAY=${display:-$DISPLAY}
-if [ -z "$DISPLAY" ]; then
-  echo 'tmux-clip: no X display to copy to' >&2
-  exit 1
+if [ -n "$DISPLAY" ]; then
+  export DISPLAY
+  limit=
+  command -v timeout >/dev/null 2>&1 && limit='timeout 3'
+  # xclip stays behind to own the selection; it must not hold tmux's pipes.
+  $limit xclip -selection clipboard <"$tmp" >/dev/null 2>&1 && exit 0
 fi
-export DISPLAY
-# xclip stays behind to own the selection; it must not hold tmux's pipes.
-exec xclip -selection clipboard >/dev/null 2>&1
+tmux load-buffer -w - <"$tmp" 2>/dev/null && exit 0
+echo 'tmux-clip: no X display and no tmux to copy through' >&2
+exit 1
